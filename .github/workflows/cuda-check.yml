@@ -12,6 +12,11 @@ on:
   workflow_dispatch:
 
 env:
+  # Rust 1.100 moved build-script OUT_DIRs (target/<profile>/build/<pkg>/<hash>/out).
+  # ort-sys 2.0.0-rc.12 locates the target dir by walking 3 levels up from OUT_DIR and
+  # panics under the new layout. Stay on the last toolchain that built releases until ort
+  # is upgraded.
+  RUST_TOOLCHAIN: '1.99.0'
   # Keep in sync with release.yml: PTX for sm_75 JITs forward to all newer GPUs; 86 broke
   # Turing (RTX 20xx/Quadro RTX) machines entirely.
   CUDA_COMPUTE_CAP: '75'
@@ -65,22 +70,13 @@ jobs:
 
       - name: Install Rust
         run: |
-          curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal --component rustfmt
+          curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal --component rustfmt --default-toolchain "$RUST_TOOLCHAIN"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-      # ort-sys (copy-dylibs) links its runtime into target/<profile>/{examples,deps}; the
-      # restored rust-cache does not always contain those folders and the build script then
-      # panics with "No such file or directory" (dynamic_link.rs). Recreate them up front.
-      - name: Prepare ort-sys dylib folders
-        shell: bash
-        run: |
-          for profile in debug release aarch64-apple-darwin/release; do
-            mkdir -p "src-tauri/target/$profile/examples" "src-tauri/target/$profile/deps"
-          done
 
       - name: Check CUDA toolchain
         run: |

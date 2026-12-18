@@ -1143,14 +1143,25 @@ fn main() {
         let hash = hasher.finish() as u32;
         // Prefer %LOCALAPPDATA% (~26 chars on a default Windows install) over
         // %TEMP% because TEMP sometimes points to a longer UNC path.
-        let base = std::env::var("LOCALAPPDATA")
-            .or_else(|_| std::env::var("TEMP"))
-            .or_else(|_| std::env::var("TMP"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("C:\\Temp"));
-        // Final cmake_out_dir ≈ base(~26) + \llcb\(6) + 8hex(8) = ~40 chars.
-        // The deepest vulkan sub-path adds ~167 chars → total ~207 < 260. ✓
-        let short_dir = base.join("llcb").join(format!("{:08x}", hash));
+        // LLAMA_CMAKE_BUILD_ROOT (e.g. E:\llcb) puts the multi-GB CUDA build tree on a chosen
+        // drive instead of %LOCALAPPDATA% (often the small system drive, and redirected inside
+        // sandboxed/packaged shells, which makes cmake fail with os error 267).
+        println!("cargo:rerun-if-env-changed=LLAMA_CMAKE_BUILD_ROOT");
+        let short_dir = match std::env::var("LLAMA_CMAKE_BUILD_ROOT") {
+            Ok(root) if !root.trim().is_empty() => {
+                PathBuf::from(root.trim()).join(format!("{:08x}", hash))
+            }
+            _ => {
+                let base = std::env::var("LOCALAPPDATA")
+                    .or_else(|_| std::env::var("TEMP"))
+                    .or_else(|_| std::env::var("TMP"))
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|_| PathBuf::from("C:\\Temp"));
+                // Final cmake_out_dir ≈ base(~26) + \llcb\(6) + 8hex(8) = ~40 chars.
+                // The deepest vulkan sub-path adds ~167 chars → total ~207 < 260. ✓
+                base.join("llcb").join(format!("{:08x}", hash))
+            }
+        };
         std::fs::create_dir_all(&short_dir)
             .expect("Failed to create short cmake output dir (Windows MAX_PATH workaround)");
         short_dir

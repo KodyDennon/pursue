@@ -22,6 +22,11 @@ permissions:
   contents: write
 
 env:
+  # Rust 1.100 moved build-script OUT_DIRs (target/<profile>/build/<pkg>/<hash>/out).
+  # ort-sys 2.0.0-rc.12 locates the target dir by walking 3 levels up from OUT_DIR and
+  # panics under the new layout. Stay on the last toolchain that built releases until ort
+  # is upgraded.
+  RUST_TOOLCHAIN: '1.99.0'
   BUN_VERSION: '1.3.9'
   NODE_VERSION: '24'
   CUDA_VERSION: '12.4.1'
@@ -60,21 +65,14 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-bun-
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-      # ort-sys (copy-dylibs) links its runtime into target/<profile>/{examples,deps}; the
-      # restored rust-cache does not always contain those folders and the build script then
-      # panics with "No such file or directory" (dynamic_link.rs). Recreate them up front.
-      - name: Prepare ort-sys dylib folders
-        shell: bash
-        run: |
-          for profile in debug release aarch64-apple-darwin/release; do
-            mkdir -p "src-tauri/target/$profile/examples" "src-tauri/target/$profile/deps"
-          done
 
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
@@ -100,7 +98,9 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Configure MSVC developer tools
         uses: ilammy/msvc-dev-cmd@v1
       - name: Configure llama.cpp native toolchain
@@ -122,15 +122,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-      # ort-sys (copy-dylibs) links its runtime into target/<profile>/{examples,deps}; the
-      # restored rust-cache does not always contain those folders and the build script then
-      # panics with "No such file or directory" (dynamic_link.rs). Recreate them up front.
-      - name: Prepare ort-sys dylib folders
-        shell: bash
-        run: |
-          for profile in debug release aarch64-apple-darwin/release; do
-            mkdir -p "src-tauri/target/$profile/examples" "src-tauri/target/$profile/deps"
-          done
       - name: Rust check (DirectML feature set)
         run: cargo check --features directml
         working-directory: src-tauri
@@ -201,7 +192,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-bun-
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
 
       - name: Configure MSVC host compiler
         if: startsWith(matrix.platform, 'windows-')
@@ -246,15 +239,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-      # ort-sys (copy-dylibs) links its runtime into target/<profile>/{examples,deps}; the
-      # restored rust-cache does not always contain those folders and the build script then
-      # panics with "No such file or directory" (dynamic_link.rs). Recreate them up front.
-      - name: Prepare ort-sys dylib folders
-        shell: bash
-        run: |
-          for profile in debug release aarch64-apple-darwin/release; do
-            mkdir -p "src-tauri/target/$profile/examples" "src-tauri/target/$profile/deps"
-          done
 
       - name: Add macOS targets
         if: startsWith(matrix.platform, 'macos-')

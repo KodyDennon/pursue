@@ -110,6 +110,7 @@ Step 'Preflight' {
 
     # Free space guard: an incremental CUDA build + bundle needs headroom.
     $drive = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($targetPath)).Substring(0, 1)
+    $script:TargetDrive = $drive
     $free = [math]::Round((Get-PSDrive $drive).Free / 1GB, 1)
     Write-Host "Free space on ${drive}: $free GB"
     if ($free -lt 12) { Die "Only $free GB free on ${drive}: - free up space before building (>=12 GB recommended)." }
@@ -257,6 +258,24 @@ Step 'Configure MSVC + CUDA + llama toolchain env' {
     $env:BINDGEN_EXTRA_CLANG_ARGS = '-DPURSUE_BINDGEN=1'
     $env:CARGO_BUILD_JOBS         = "$([Environment]::ProcessorCount)"
     $env:CMAKE_BUILD_PARALLEL_LEVEL = "$([Environment]::ProcessorCount)"
+
+    # Keep llama.cpp's multi-GB CMake/CUDA tree on the same drive as the cargo target, at a
+    # short path (MAX_PATH), instead of %LOCALAPPDATA% on the system drive.
+    if (-not $env:LLAMA_CMAKE_BUILD_ROOT) { $env:LLAMA_CMAKE_BUILD_ROOT = "$($script:TargetDrive):\llcb" }
+    Write-Host "llama.cpp cmake root: $env:LLAMA_CMAKE_BUILD_ROOT"
+
+    # sccache: caches rustc and llama.cpp C/C++ objects, so even a wiped target rebuilds fast.
+    $sccacheCandidates = @($env:SCCACHE_PATH, "$($script:TargetDrive):\DevData\tools\sccache.exe",
+        (Get-Command sccache -ErrorAction SilentlyContinue).Source) | Where-Object { $_ -and (Test-Path $_) }
+    $sccache = $sccacheCandidates | Select-Object -First 1
+    if ($sccache) {
+        $env:SCCACHE_PATH = $sccache
+        $env:RUSTC_WRAPPER = $sccache
+        if (-not $env:SCCACHE_DIR) { $env:SCCACHE_DIR = "$($script:TargetDrive):\DevData\sccache" }
+        Write-Host "sccache: $sccache (cache: $env:SCCACHE_DIR)"
+    } else {
+        Write-Host 'sccache: not found (install Mozilla.sccache for faster cold rebuilds)'
+    }
     Write-Host "cl:    $($cl.Source)"
     Write-Host "nvcc:  $((Get-Command nvcc -ErrorAction SilentlyContinue).Source)  (CUDA_PATH=$CudaPath)"
     Write-Host "cmake: $((Get-Command cmake).Source)"
