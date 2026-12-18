@@ -1,6 +1,9 @@
-const WAR_GOV_ORIGIN = 'https://www.war.gov';
-const WAR_GOV_UFO_CSV_PATH =
-	/^\/Portals\/1\/Interactive\/\d{4}\/UFO\/[^"'<>]+\.csv(?:\?[^"'<>]*)?$/i;
+import {
+	WAR_GOV_ORIGIN,
+	getBundledSourceRules,
+	ruleCandidates,
+	type WarGovSourceRules
+} from './sourceRules';
 
 function absolutizeWarGovUrl(value: string): string {
 	const trimmed = value.trim();
@@ -8,50 +11,76 @@ function absolutizeWarGovUrl(value: string): string {
 	return trimmed;
 }
 
-function isActiveUfoCsv(value: string): boolean {
-	const absolute = absolutizeWarGovUrl(value);
+function isActiveUfoCsv(value: string, rules: WarGovSourceRules): boolean {
 	try {
-		const url = new URL(absolute);
-		return url.origin === WAR_GOV_ORIGIN && WAR_GOV_UFO_CSV_PATH.test(url.pathname + url.search);
+		const url = new URL(absolutizeWarGovUrl(value));
+		// The origin check is hard-coded: remote rules can change *where on war.gov* the CSV
+		// lives, never which host the app downloads from.
+		return (
+			url.origin === WAR_GOV_ORIGIN &&
+			new RegExp(rules.csv_path_pattern, 'i').test(url.pathname + url.search)
+		);
 	} catch {
 		return false;
 	}
 }
 
-export function discoverWarGovCsvUrl(html: string): string {
-	// Current page markup (release 9+): the records CSV is configured on the app container,
-	// e.g. <div id="aaro" data-records-csv="/Portals/1/Interactive/2026/UFO/uap-data.csv?release=9v4">.
-	const recordsAttrPattern = /\bdata-records-csv\s*=\s*["']([^"']+)["']/gi;
-	for (const match of html.matchAll(recordsAttrPattern)) {
-		const candidate = match[1]?.replace(/&amp;/gi, '&');
-		if (candidate && isActiveUfoCsv(candidate)) return absolutizeWarGovUrl(candidate);
-	}
-
-	// Legacy page markup: the CSV was assigned in an inline script.
-	const scriptCsvPattern = /const\s+csvUrl\s*=\s*["']([^"']+\.csv(?:\?[^"']*)?)["']/gi;
-	for (const match of html.matchAll(scriptCsvPattern)) {
-		const candidate = match[1];
-		if (candidate && isActiveUfoCsv(candidate)) return absolutizeWarGovUrl(candidate);
+/**
+ * Finds the active records CSV URL in the WAR.gov UFO page HTML. Rule sets are tried in
+ * order (remote first, bundled last); within a set, discovery rules are tried in order.
+ */
+export function discoverWarGovCsvUrl(
+	html: string,
+	ruleSets: WarGovSourceRules[] = [getBundledSourceRules()]
+): string {
+	for (const rules of ruleSets) {
+		for (const rule of rules.discovery) {
+			for (const candidate of ruleCandidates(rule, html)) {
+				if (isActiveUfoCsv(candidate, rules)) return absolutizeWarGovUrl(candidate);
+			}
+		}
 	}
 
 	throw new Error('Unable to find active WAR.gov UFO CSV in https://www.war.gov/UFO/');
 }
 
-export function validateWarGovCsv(csvText: string): void {
+/**
+ * Fetches each rule set's page (once per distinct URL) and returns the first CSV URL found.
+ */
+export async function resolveWarGovCsvUrl(
+	ruleSets: WarGovSourceRules[],
+	fetchImpl: typeof fetch = fetch
+): Promise<{ csvUrl: string; rules: WarGovSourceRules }> {
+	const pages = new Map<string, string>();
+	let lastError: unknown = null;
+	for (const rules of ruleSets) {
+		try {
+			let html = pages.get(rules.page_url);
+			if (html === undefined) {
+				const page = await fetchImpl(rules.page_url, { cache: 'no-store' });
+				if (!page.ok) {
+					throw new Error(`WAR.gov UFO page HTTP ${page.status}: ${page.statusText}`);
+				}
+				html = await page.text();
+				pages.set(rules.page_url, html);
+			}
+			return { csvUrl: discoverWarGovCsvUrl(html, [rules]), rules };
+		} catch (error) {
+			lastError = error;
+		}
+	}
+	throw lastError ?? new Error('Unable to find active WAR.gov UFO CSV in https://www.war.gov/UFO/');
+}
+
+export function validateWarGovCsv(
+	csvText: string,
+	rules: WarGovSourceRules = getBundledSourceRules()
+): void {
 	const firstLine = csvText.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0] ?? '';
-	// 'PDF | Image Link'/'DVIDS Video ID'/'Modal Image' drive downloads directly \u2014 if war.gov
+	// 'PDF | Image Link'/'DVIDS Video ID'/'Modal Image' drive downloads directly — if war.gov
 	// renames one of these, every record would silently classify as metadata-only and every
 	// download would be skipped even though sync itself "succeeds". Fail fast here instead.
-	const requiredHeaders = [
-		'Release Date',
-		'Title',
-		'Type',
-		'Agency',
-		'PDF | Image Link',
-		'DVIDS Video ID',
-		'Modal Image'
-	];
-	for (const header of requiredHeaders) {
+	for (const header of rules.required_headers) {
 		if (!firstLine.includes(header)) {
 			throw new Error(`WAR.gov CSV is missing required header: ${header}`);
 		}

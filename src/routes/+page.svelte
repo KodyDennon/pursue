@@ -29,7 +29,8 @@
 	import AmbientBackground from '$lib/components/layout/AmbientBackground.svelte';
 	import StatsBar from '$lib/components/layout/StatsBar.svelte';
 	import Footer from '$lib/components/layout/Footer.svelte';
-	import { discoverWarGovCsvUrl, validateWarGovCsv } from '$lib/warGovSource';
+	import { resolveWarGovCsvUrl, validateWarGovCsv } from '$lib/warGovSource';
+	import { loadWarGovSourceRules } from '$lib/sourceRules';
 
 	let isProvisioned = $state(false);
 
@@ -146,19 +147,16 @@
 		// not misattributed to the sync.
 		let report: SyncReport;
 		try {
-			const sourcePageUrl = 'https://www.war.gov/UFO/';
-			const sourcePage = await fetch(sourcePageUrl, { cache: 'no-store' });
-			if (!sourcePage.ok) {
-				throw new Error(`WAR.gov UFO page HTTP ${sourcePage.status}: ${sourcePage.statusText}`);
-			}
-			const sourceHtml = await sourcePage.text();
-			const csvUrl = discoverWarGovCsvUrl(sourceHtml);
+			// Discovery rules come from source-rules/war-gov.json on main when reachable, so a
+			// war.gov page change can be fixed without an app release; bundled rules are the fallback.
+			const ruleSets = await loadWarGovSourceRules();
+			const { csvUrl, rules } = await resolveWarGovCsvUrl(ruleSets);
 			const response = await fetch(csvUrl, { cache: 'no-store' });
 			if (!response.ok) {
 				throw new Error(`HTTP ${response.status}: ${response.statusText}`);
 			}
 			const csvText = await response.text();
-			validateWarGovCsv(csvText);
+			validateWarGovCsv(csvText, rules);
 			report = await invoke<SyncReport>('sync_official_source_with_csv', {
 				csv: csvText,
 				upstreamUrl: csvUrl
@@ -554,7 +552,6 @@
 	{#if viewerRecord}
 		<MediaViewer record={viewerRecord} bind:isOpen={viewerOpen} />
 	{/if}
-
 {/if}
 
 <style>
@@ -733,5 +730,4 @@
 			transform: scale(1.2);
 		}
 	}
-
 </style>

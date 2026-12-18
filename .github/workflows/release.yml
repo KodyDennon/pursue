@@ -4,8 +4,12 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    # Remote source rules are fetched by installed apps at sync time; editing them needs no
+    # build. (Path filters are not evaluated for tag pushes, so releases are unaffected.)
+    paths-ignore: ['source-rules/**']
   pull_request:
     branches: [main]
+    paths-ignore: ['source-rules/**']
   workflow_dispatch:
 
 permissions:

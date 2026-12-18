@@ -1,0 +1,20 @@
+{
+	"schema": 1,
+	"source": "war.gov/UFO",
+	"updated": "2026-12-17",
+	"page_url": "https://www.war.gov/UFO/",
+	"csv_path_pattern": "^/Portals/1/Interactive/\\d{4}/UFO/[^\"'<>]+\\.csv(?:\\?[^\"'<>]*)?$",
+	"discovery": [
+		{ "type": "attribute", "name": "data-records-csv" },
+		{ "type": "script_const", "name": "csvUrl" }
+	],
+	"required_headers": [
+		"Release Date",
+		"Title",
+		"Type",
+		"Agency",
+		"PDF | Image Link",
+		"DVIDS Video ID",
+		"Modal Image"
+	]
+}
