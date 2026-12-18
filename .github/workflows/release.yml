@@ -141,7 +141,7 @@ jobs:
     name: plan-installers
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
+      exclude: ${{ steps.plan.outputs.exclude }}
     steps:
       - id: plan
         shell: bash
@@ -152,18 +152,13 @@ jobs:
           # The Windows CUDA installer is a ~2h cold build. Only build it for tagged releases,
           # and not even then when the maintainer builds it locally (cuda=local). Branch pushes
           # and PRs still compile the CUDA feature set in cuda-check.yml.
-          include_cuda=false
-          if [ "$IS_TAG" = "true" ] && [ "$CUDA_INPUT" != "local" ]; then include_cuda=true; fi
-          matrix='[
-            {"name":"macos-metal","platform":"macos-26","args":"--target aarch64-apple-darwin --features metal","bundle_args":"","cuda":false},
-            {"name":"windows-directml","platform":"windows-2022","args":"--features directml","bundle_args":"--bundles msi,nsis","cuda":false}'
-          if [ "$include_cuda" = "true" ]; then
-            matrix="$matrix"',
-            {"name":"windows-cuda","platform":"windows-2022","args":"--features cuda,directml","bundle_args":"--bundles msi","cuda":true}'
+          if [ "$IS_TAG" = "true" ] && [ "$CUDA_INPUT" != "local" ]; then
+            echo 'exclude=[]' >> "$GITHUB_OUTPUT"
+            echo "include_cuda=true"
+          else
+            echo 'exclude=[{"name":"windows-cuda"}]' >> "$GITHUB_OUTPUT"
+            echo "include_cuda=false"
           fi
-          matrix="$matrix]"
-          echo "matrix=$(echo "$matrix" | tr -d '\n' | tr -s ' ')" >> "$GITHUB_OUTPUT"
-          echo "include_cuda=$include_cuda"
 
   installers:
     name: installer-${{ matrix.name }}
@@ -171,7 +166,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+        include:
+          - name: macos-metal
+            platform: macos-26
+            args: --target aarch64-apple-darwin --features metal
+            bundle_args: ''
+            cuda: false
+          - name: windows-directml
+            platform: windows-2022
+            args: --features directml
+            bundle_args: --bundles msi,nsis
+            cuda: false
+          - name: windows-cuda
+            platform: windows-2022
+            args: --features cuda,directml
+            bundle_args: --bundles msi
+            cuda: true
+        exclude: ${{ fromJSON(needs.plan.outputs.exclude) }}
     runs-on: ${{ matrix.platform }}
     env:
       MACOSX_DEPLOYMENT_TARGET: '26.0'
