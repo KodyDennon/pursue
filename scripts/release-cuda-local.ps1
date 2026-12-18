@@ -100,8 +100,16 @@ Step 'Preflight' {
         Die "CUDA toolkit not found at '$CudaPath' (need bin\cudart64_12.dll). Pass -CudaPath or set CUDA_PATH."
     }
 
+    # The staging scripts and the MSI lookup below all read src-tauri\target. A user-level
+    # CARGO_TARGET_DIR (shared target dir) would send cargo/tauri output elsewhere, so pin it.
+    # To keep the warm cache on another drive, make src-tauri\target a junction to it.
+    $env:CARGO_TARGET_DIR = Join-Path $SrcTauri 'target'
+    $targetItem = Get-Item $env:CARGO_TARGET_DIR -Force -ErrorAction SilentlyContinue
+    $targetPath = if ($targetItem -and $targetItem.LinkType) { @($targetItem.Target)[0] } else { $env:CARGO_TARGET_DIR }
+    Write-Host "Cargo target: $env:CARGO_TARGET_DIR$(if ($targetPath -ne $env:CARGO_TARGET_DIR) { " -> $targetPath" })"
+
     # Free space guard: an incremental CUDA build + bundle needs headroom.
-    $drive = (Get-Item $SrcTauri).PSDrive.Name
+    $drive = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($targetPath)).Substring(0, 1)
     $free = [math]::Round((Get-PSDrive $drive).Free / 1GB, 1)
     Write-Host "Free space on ${drive}: $free GB"
     if ($free -lt 12) { Die "Only $free GB free on ${drive}: - free up space before building (>=12 GB recommended)." }
