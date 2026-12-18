@@ -314,7 +314,9 @@ Step 'Stage Windows native runtime (CUDA)' {
 }
 
 Step 'Build Tauri installer (msi, --no-sign)' {
-    Invoke-Build 'bun tauri build --features cuda,directml --bundles msi --no-sign' 'tauri build'
+    # PURSUE_TAURI_VERBOSE=1 shows WiX (candle/light) output, which Tauri hides on failure.
+    $verbose = if ($env:PURSUE_TAURI_VERBOSE) { ' -v' } else { '' }
+    Invoke-Build "bun tauri build --features cuda,directml --bundles msi --no-sign$verbose" 'tauri build'
 }
 
 $MsiDir = Join-Path $SrcTauri 'target\release\bundle\msi'

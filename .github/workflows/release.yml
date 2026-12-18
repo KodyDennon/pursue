@@ -141,7 +141,7 @@ jobs:
     name: plan-installers
     runs-on: ubuntu-latest
     outputs:
-      exclude: ${{ steps.plan.outputs.exclude }}
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - id: plan
         shell: bash
@@ -152,11 +152,15 @@ jobs:
           # The Windows CUDA installer is a ~2h cold build. Only build it for tagged releases,
           # and not even then when the maintainer builds it locally (cuda=local). Branch pushes
           # and PRs still compile the CUDA feature set in cuda-check.yml.
+          # (A matrix `exclude` cannot remove `include` entries, so the list is generated.)
+          macos='{"name":"macos-metal","platform":"macos-26","args":"--target aarch64-apple-darwin --features metal","bundle_args":"","cuda":false}'
+          directml='{"name":"windows-directml","platform":"windows-2022","args":"--features directml","bundle_args":"--bundles msi,nsis","cuda":false}'
+          cuda='{"name":"windows-cuda","platform":"windows-2022","args":"--features cuda,directml","bundle_args":"--bundles msi","cuda":true}'
           if [ "$IS_TAG" = "true" ] && [ "$CUDA_INPUT" != "local" ]; then
-            echo 'exclude=[]' >> "$GITHUB_OUTPUT"
+            echo "matrix=[$macos,$directml,$cuda]" >> "$GITHUB_OUTPUT"
             echo "include_cuda=true"
           else
-            echo 'exclude=[{"name":"windows-cuda"}]' >> "$GITHUB_OUTPUT"
+            echo "matrix=[$macos,$directml]" >> "$GITHUB_OUTPUT"
             echo "include_cuda=false"
           fi
 
@@ -166,23 +170,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: macos-metal
-            platform: macos-26
-            args: --target aarch64-apple-darwin --features metal
-            bundle_args: ''
-            cuda: false
-          - name: windows-directml
-            platform: windows-2022
-            args: --features directml
-            bundle_args: --bundles msi,nsis
-            cuda: false
-          - name: windows-cuda
-            platform: windows-2022
-            args: --features cuda,directml
-            bundle_args: --bundles msi
-            cuda: true
-        exclude: ${{ fromJSON(needs.plan.outputs.exclude) }}
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.platform }}
     env:
       MACOSX_DEPLOYMENT_TARGET: '26.0'
