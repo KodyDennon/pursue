@@ -809,6 +809,42 @@ pub async fn prepare_for_update(state: State<'_, AppState>) -> Result<(), String
     Ok(())
 }
 
+/// True when this app was installed by the NSIS setup.exe (Tauri's NSIS installer places
+/// uninstall.exe next to the app; the MSI does not).
+fn installed_with_nsis() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("uninstall.exe")))
+        .is_some_and(|uninstaller| uninstaller.is_file())
+}
+
+fn installer_kind() -> Result<crate::updates::InstallerKind, String> {
+    crate::updates::InstallerKind::for_target(get_update_target(), installed_with_nsis())
+        .ok_or_else(|| "Updates are only available in production builds.".to_string())
+}
+
+/// Newest installer for this build lane, or None when this build is current.
+#[tauri::command]
+pub async fn check_app_update(
+    app_handle: AppHandle,
+) -> Result<Option<crate::updates::AppUpdate>, String> {
+    let kind = installer_kind()?;
+    let current = app_handle.package_info().version.to_string();
+    crate::updates::find_update(kind, &current).await
+}
+
+/// Streams the installer to the update folder, verifying size and SHA-256. Progress is
+/// emitted as `app-update-progress` events. Returns the installer path.
+#[tauri::command]
+pub async fn download_app_update(
+    app_handle: AppHandle,
+    update: crate::updates::AppUpdate,
+) -> Result<String, String> {
+    let kind = installer_kind()?;
+    let path = crate::updates::download(&app_handle, &update, kind).await?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 /// Flush durable database state and launch a downloaded unsigned installer (MSI / EXE / DMG).
 /// Replaces Program Files files while preserving all user database records in AppData.
 #[tauri::command]
@@ -816,12 +852,16 @@ pub async fn install_unsigned_update(
     state: State<'_, AppState>,
     installer_path: String,
 ) -> Result<(), String> {
-    prepare_for_update(state).await?;
-
     let path = std::path::PathBuf::from(&installer_path);
-    if !path.exists() {
-        return Err(format!("Installer file not found at: {}", path.display()));
+    // Only ever execute an installer that download_app_update verified into the update folder.
+    if !crate::updates::is_downloaded_installer(&path) {
+        return Err(format!(
+            "Refusing to run {}: not a downloaded PURSUE update",
+            path.display()
+        ));
     }
+
+    prepare_for_update(state).await?;
 
     #[cfg(target_os = "windows")]
     {
@@ -831,14 +871,18 @@ pub async fn install_unsigned_update(
             .map(|ext| ext.eq_ignore_ascii_case("msi"))
             .unwrap_or(false);
 
+        // Same arguments as tauri-plugin-updater's passive mode: progress UI only, then
+        // relaunch the app.
         let status = if is_msi {
             std::process::Command::new("msiexec.exe")
                 .arg("/i")
                 .arg(&path)
-                .arg("/passive")
+                .args(["/passive", "/promptrestart", "AUTOLAUNCHAPP=True"])
                 .spawn()
         } else {
-            std::process::Command::new(&path).arg("/passive").spawn()
+            std::process::Command::new(&path)
+                .args(["/P", "/UPDATE", "/R"])
+                .spawn()
         };
 
         match status {

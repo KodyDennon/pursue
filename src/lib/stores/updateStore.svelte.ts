@@ -1,27 +1,26 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { addToast, updateToast } from '$lib/stores/toastStore.svelte';
-import { settingsStore } from '$lib/stores/settingsStore.svelte';
 import { logger } from '$lib/logger';
-import { tempDir, join } from '@tauri-apps/api/path';
-import { writeFile, mkdir, exists } from '@tauri-apps/plugin-fs';
 
 export type UpdatePhase =
-	| 'idle'
-	| 'checking'
-	| 'current'
-	| 'available'
-	| 'downloading'
-	| 'installing'
-	| 'error';
+	'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'installing' | 'error';
 
-interface ManifestPlatform {
+/** Mirrors `updates::AppUpdate` in src-tauri/src/updates.rs. */
+interface AppUpdate {
+	version: string;
+	file_name: string;
 	url: string;
+	fallback_url: string | null;
+	sha256: string | null;
+	bytes: number | null;
+	release_page: string | null;
+	source: string;
 }
 
-interface ManifestData {
-	version: string;
-	notes?: string;
-	platforms?: Record<string, ManifestPlatform>;
+interface DownloadProgress {
+	downloaded: number;
+	total: number;
 }
 
 class UpdateStore {
@@ -34,22 +33,11 @@ class UpdateStore {
 	downloadUrl = $state<string | null>(null);
 
 	private automaticCheckStarted = false;
+	private update: AppUpdate | null = null;
 
 	get progressPercent(): number {
 		if (this.totalBytes <= 0) return 0;
 		return Math.min(100, Math.round((this.downloadedBytes / this.totalBytes) * 100));
-	}
-
-	private compareVersions(v1: string, v2: string): number {
-		const parts1 = v1.replace(/^v/, '').split('.').map(Number);
-		const parts2 = v2.replace(/^v/, '').split('.').map(Number);
-		for (let i = 0; i < Math.max(parts1.length, parts2.length); i++) {
-			const n1 = parts1[i] || 0;
-			const n2 = parts2[i] || 0;
-			if (n1 > n2) return 1;
-			if (n1 < n2) return -1;
-		}
-		return 0;
 	}
 
 	async checkForUpdate(options: { silent?: boolean; automatic?: boolean } = {}) {
@@ -73,46 +61,12 @@ class UpdateStore {
 				return;
 			}
 
-			// Query release manifest
-			let manifest: ManifestData | null = null;
-			try {
-				const res = await fetch('https://downloads.kodydennon.com/latest.json', { signal: AbortSignal.timeout(10000) });
-				if (res.ok) {
-					manifest = (await res.json()) as ManifestData;
-				}
-			} catch {
-				logger.info('Failed to reach R2 manifest, falling back to GitHub API...');
-			}
-
-			if (!manifest) {
-				const ghRes = await fetch('https://api.github.com/repos/KodyDennon/pursue/releases/latest', {
-					headers: { Accept: 'application/vnd.github+json' },
-					signal: AbortSignal.timeout(15000)
-				});
-				if (ghRes.ok) {
-					const ghRelease = await ghRes.json();
-					const tagVersion = String(ghRelease.tag_name || '').replace(/^v/, '');
-					const assets = Array.isArray(ghRelease.assets) ? ghRelease.assets : [];
-					
-					const matchAsset = assets.find((a: { name: string }) => 
-						this.target.includes('cuda') ? a.name.includes('cuda') && a.name.endsWith('.msi')
-						: this.target.includes('directml') ? (a.name.endsWith('.exe') || a.name.endsWith('.msi')) && !a.name.includes('cuda')
-						: a.name.endsWith('.dmg')
-					);
-
-					if (matchAsset) {
-						manifest = {
-							version: tagVersion,
-							notes: ghRelease.body || `PURSUE v${tagVersion}`,
-							platforms: {
-								[this.target]: { url: matchAsset.browser_download_url }
-							}
-						};
-					}
-				}
-			}
-
-			if (!manifest || !manifest.version) {
+			// Checked in Rust: the release sources send no CORS headers, so the webview can't.
+			const update = await invoke<AppUpdate | null>('check_app_update');
+			if (!update) {
+				this.update = null;
+				this.availableVersion = null;
+				this.downloadUrl = null;
 				this.phase = 'current';
 				if (!options.silent) {
 					addToast({ type: 'success', message: 'PURSUE is up to date.', duration: 2500 });
@@ -120,32 +74,14 @@ class UpdateStore {
 				return;
 			}
 
-			const currentVer = settingsStore.appVersion || '0.11.4';
-			if (this.compareVersions(manifest.version, currentVer) <= 0) {
-				this.availableVersion = null;
-				this.phase = 'current';
-				if (!options.silent) {
-					addToast({ type: 'success', message: `PURSUE v${currentVer} is up to date.`, duration: 2500 });
-				}
-				return;
-			}
-
-			const laneData = manifest.platforms?.[this.target];
-			if (!laneData || !laneData.url) {
-				this.phase = 'current';
-				if (!options.silent) {
-					addToast({ type: 'info', message: `New version v${manifest.version} available, but no matching installer for ${this.target}.` });
-				}
-				return;
-			}
-
-			this.availableVersion = manifest.version;
-			this.downloadUrl = laneData.url;
+			this.update = update;
+			this.availableVersion = update.version;
+			this.downloadUrl = update.url;
 			this.phase = 'available';
 
 			addToast({
 				type: 'info',
-				message: `PURSUE v${manifest.version} update is available! Open Settings to install it.`,
+				message: `PURSUE v${update.version} update is available! Open Settings to install it.`,
 				duration: options.automatic ? 8000 : 4000
 			});
 		} catch (cause) {
@@ -154,79 +90,47 @@ class UpdateStore {
 	}
 
 	async downloadAndInstall() {
-		if (!this.downloadUrl || !this.availableVersion || this.phase !== 'available') {
+		if (!this.update || this.phase !== 'available') {
 			await this.checkForUpdate();
-			if (!this.downloadUrl || !this.availableVersion || this.phase !== 'available') return;
+			if (!this.update || this.phase !== 'available') return;
 		}
+		const update = this.update;
 
 		this.phase = 'downloading';
 		this.downloadedBytes = 0;
-		this.totalBytes = 0;
+		this.totalBytes = update.bytes ?? 0;
 		this.error = null;
 
 		const toastId = addToast({
 			type: 'loading',
-			message: `Downloading PURSUE v${this.availableVersion} update...`,
+			message: `Downloading PURSUE v${update.version} update...`,
 			duration: 0
 		});
 
+		const stopListening = await listen<DownloadProgress>('app-update-progress', (event) => {
+			this.downloadedBytes = event.payload.downloaded;
+			if (event.payload.total > 0) this.totalBytes = event.payload.total;
+			updateToast(toastId, {
+				message: `Downloading update... ${this.progressPercent > 0 ? `${this.progressPercent}%` : `${(this.downloadedBytes / (1024 * 1024)).toFixed(1)} MB`}`
+			});
+		});
+
 		try {
-			const res = await fetch(this.downloadUrl);
-			if (!res.ok || !res.body) {
-				throw new Error(`Download failed with HTTP ${res.status}`);
-			}
-
-			const contentLength = res.headers.get('content-length');
-			this.totalBytes = contentLength ? parseInt(contentLength, 10) : 0;
-
-			const reader = res.body.getReader();
-			const chunks: Uint8Array[] = [];
-
-			while (true) {
-				const { done, value } = await reader.read();
-				if (done) break;
-				if (value) {
-					chunks.push(value);
-					this.downloadedBytes += value.byteLength;
-					updateToast(toastId, {
-						message: `Downloading update... ${this.progressPercent > 0 ? `${this.progressPercent}%` : `${(this.downloadedBytes / (1024 * 1024)).toFixed(1)} MB`}`
-					});
-				}
-			}
+			// Streams to disk and verifies size + SHA-256 before returning.
+			const installerPath = await invoke<string>('download_app_update', { update });
+			stopListening();
 
 			this.phase = 'installing';
-			updateToast(toastId, { message: 'Flushing WAL database checkpoint & verifying B-Tree integrity...' });
-
-			// Assemble file buffer
-			const fullBuffer = new Uint8Array(this.downloadedBytes);
-			let offset = 0;
-			for (const chunk of chunks) {
-				fullBuffer.set(chunk, offset);
-				offset += chunk.byteLength;
-			}
-
-			// Determine extension (.msi / .exe / .dmg)
-			const urlLower = this.downloadUrl.toLowerCase();
-			const ext = urlLower.endsWith('.msi') ? 'msi' : urlLower.endsWith('.dmg') ? 'dmg' : 'exe';
-			
-			const baseTemp = await tempDir();
-			const updateFolder = await join(baseTemp, 'pursue_updates');
-			if (!(await exists(updateFolder))) {
-				await mkdir(updateFolder, { recursive: true });
-			}
-
-			const installerPath = await join(updateFolder, `pursue_update_${this.availableVersion}.${ext}`);
-			await writeFile(installerPath, fullBuffer);
-
 			updateToast(toastId, {
 				type: 'success',
-				message: 'Database check passed! Launching installer and restarting PURSUE...',
+				message: 'Installer verified. Checking the database, then restarting PURSUE...',
 				duration: 3000
 			});
 
-			// Execute installer & exit cleanly
+			// Integrity-checks and checkpoints the database, launches the installer, exits.
 			await invoke('install_unsigned_update', { installerPath });
 		} catch (cause) {
+			stopListening();
 			this.fail(cause, false);
 			updateToast(toastId, {
 				type: 'error',

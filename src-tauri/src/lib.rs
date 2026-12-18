@@ -10,6 +10,7 @@ mod models;
 mod search;
 mod sources;
 mod storage;
+mod updates;
 mod vault;
 
 use std::collections::HashMap;
@@ -191,6 +192,8 @@ pub fn run() {
             get_disk_space_info,
             get_update_target,
             prepare_for_update,
+            check_app_update,
+            download_app_update,
             install_unsigned_update,
             begin_hugging_face_device_auth,
             complete_hugging_face_device_auth,

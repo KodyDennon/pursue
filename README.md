@@ -27,7 +27,7 @@ Supported production lanes:
 - Windows x64 CUDA for NVIDIA GPUs (Turing/SM75 and newer).
 - Windows x64 DirectML for other supported Windows GPUs.
 
-Automatic updater bundles and signing are currently disabled. Download the latest installer for your platform when updating; ordinary reinstalls preserve PURSUE data. The installers are also not Authenticode-signed or Apple-notarized, so Windows SmartScreen and macOS Gatekeeper can still warn about the installer/application.
+Tauri's signed updater is disabled. Instead, **Settings → Check for updates** finds the newest installer for your exact build (CUDA, DirectML MSI or setup.exe, or macOS) from the downloads manifest or GitHub, verifies its published SHA-256, and runs it; you can also download the installer yourself. Ordinary updates and reinstalls preserve PURSUE data. The installers are also not Authenticode-signed or Apple-notarized, so Windows SmartScreen and macOS Gatekeeper can still warn about the installer/application.
 
 ### macOS Install Notes
 
