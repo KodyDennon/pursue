@@ -51,6 +51,15 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+      # ort-sys (copy-dylibs) links its runtime into target/<profile>/{examples,deps}; the
+      # restored rust-cache does not always contain those folders and the build script then
+      # panics with "No such file or directory" (dynamic_link.rs). Recreate them up front.
+      - name: Prepare ort-sys dylib folders
+        shell: bash
+        run: |
+          for profile in debug release aarch64-apple-darwin/release; do
+            mkdir -p "src-tauri/target/$profile/examples" "src-tauri/target/$profile/deps"
+          done
 
       - name: install dependencies (ubuntu only)
         run: |
@@ -129,6 +138,13 @@ jobs:
       - name: Trigger installer build for tag
         # Tags pushed with GITHUB_TOKEN do not fire push-triggered workflows
         # (GitHub recursion protection), so dispatch build-installers explicitly.
-        run: gh workflow run release.yml --ref "v${{ steps.version.outputs.version }}"
+        # "release: patch [local-cuda]" skips the ~2h CI CUDA installer because
+        # scripts/release-cuda-local.ps1 builds and uploads it from a warm machine.
+        run: |
+          cuda=ci
+          if [[ "$COMMIT_MESSAGE" == *"[local-cuda]"* ]]; then cuda=local; fi
+          echo "Dispatching build-installers with cuda=$cuda"
+          gh workflow run release.yml --ref "v${{ steps.version.outputs.version }}" -f cuda="$cuda"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}

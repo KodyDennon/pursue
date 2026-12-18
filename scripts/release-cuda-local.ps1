@@ -6,7 +6,8 @@
 
 .DESCRIPTION
     The CI `windows-cuda` installer job takes ~2h20m because GitHub's runners
-    recompile the vendored CUDA/llama kernels cold every run. This machine keeps a
+    recompile the vendored CUDA/llama kernels cold every run. Tag with
+    "release: patch [local-cuda]" so CI skips that job, then run this script. This machine keeps a
     warm `src-tauri/target`, so an incremental CUDA build takes minutes. This script
     faithfully reproduces the CI `windows-cuda` job's steps (frontend build, PDFium +
     CUDA/DirectML/cuDNN runtime staging, `tauri build --no-sign --bundles msi`), renames
@@ -150,21 +151,31 @@ Step 'Preflight' {
 }
 
     if ($CancelCiCudaJob) {
-        Step 'Cancel redundant CI CUDA job' {
+        Step 'Drop CI CUDA job' {
+            # GitHub cannot cancel a single matrix job, and cancelling the whole run would also
+            # kill the macOS and DirectML installers. If the active run for this tag includes the
+            # CUDA job, cancel it and re-dispatch with cuda=local (no CUDA job). Prefer tagging
+            # with "release: patch [local-cuda]" so CI never starts the CUDA job at all.
+            $prev = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
             try {
-                $rawJson = gh run list --workflow=build-installers.yml --json databaseId,headBranch,status 2>&1
-                if ($LASTEXITCODE -eq 0 -and $rawJson) {
-                    $runs = $rawJson | ConvertFrom-Json
-                    $activeRun = $runs | Where-Object { $_.headBranch -eq $Tag -and $_.status -ne "completed" } | Select-Object -First 1
-                    if ($activeRun) {
-                        gh api -X POST "repos/{owner}/{repo}/actions/runs/$($activeRun.databaseId)/cancel" 2>&1 | Out-Null
-                        Write-Host "Requested cancellation of CI run $($activeRun.databaseId) for $Tag."
+                $runs = @(gh run list --workflow=release.yml --json databaseId,headBranch,status 2>$null | ConvertFrom-Json)
+                $activeRun = $runs | Where-Object { $_.headBranch -eq $Tag -and $_.status -ne 'completed' } | Select-Object -First 1
+                if (-not $activeRun) {
+                    Write-Host 'No active CI run for this tag.'
+                } else {
+                    $jobs = @(gh run view $activeRun.databaseId --json jobs --jq '.jobs[].name' 2>$null)
+                    if ($jobs -contains 'installer-windows-cuda') {
+                        gh run cancel $activeRun.databaseId 2>&1 | Out-Null
+                        Start-Sleep -Seconds 15
+                        gh workflow run release.yml --ref $Tag -f cuda=local 2>&1 | Out-Null
+                        Write-Host "Cancelled CI run $($activeRun.databaseId) and re-dispatched $Tag with cuda=local."
                     } else {
-                        Write-Host "No active CI CUDA run to cancel."
+                        Write-Host "CI run $($activeRun.databaseId) has no CUDA job; leaving it alone."
                     }
                 }
-            } catch {
-                Write-Host "No active CI CUDA run to cancel."
+            } finally {
+                $ErrorActionPreference = $prev
             }
         }
     }

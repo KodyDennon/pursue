@@ -72,6 +72,15 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+      # ort-sys (copy-dylibs) links its runtime into target/<profile>/{examples,deps}; the
+      # restored rust-cache does not always contain those folders and the build script then
+      # panics with "No such file or directory" (dynamic_link.rs). Recreate them up front.
+      - name: Prepare ort-sys dylib folders
+        shell: bash
+        run: |
+          for profile in debug release aarch64-apple-darwin/release; do
+            mkdir -p "src-tauri/target/$profile/examples" "src-tauri/target/$profile/deps"
+          done
 
       - name: Check CUDA toolchain
         run: |
