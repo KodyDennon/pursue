@@ -342,6 +342,15 @@ if (-not $SkipUpload) {
     }
 }
 
+# The build rewrites src-tauri\Cargo.toml with different line endings. Left alone, git sees a
+# local change and the next `git pull` to the following release's version bump is refused.
+# Restore it only when the difference is line endings alone.
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+$cargoDiff = git -C $RepoRoot diff --ignore-cr-at-eol -- src-tauri/Cargo.toml 2>$null
+if (-not $cargoDiff) { git -C $RepoRoot checkout -- src-tauri/Cargo.toml 2>$null }
+$ErrorActionPreference = $prevEap
+
 $sw.Stop()
 Write-Host "`n============ TIMING SUMMARY ============" -ForegroundColor Green
 foreach ($k in $timings.Keys) { Write-Host ("{0,-45} {1:mm\:ss}" -f $k, $timings[$k]) }
