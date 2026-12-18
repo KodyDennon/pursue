@@ -16,6 +16,26 @@ describe('WAR.gov UFO source discovery', () => {
 		);
 	});
 
+	test('uses the data-records-csv attribute and ignores the slideshow CSV', () => {
+		const html = `
+			<!-- CSV files: edit the slideshow and records URLs below. -->
+			<div id="aaro" class="site"
+				data-slideshow-csv="/Portals/1/Interactive/2026/UFO/Release-09-Slideshow.csv"
+				data-records-csv="/Portals/1/Interactive/2026/UFO/uap-data.csv?release=9v4&amp;v=2">
+			</div>
+		`;
+
+		expect(discoverWarGovCsvUrl(html)).toBe(
+			'https://www.war.gov/Portals/1/Interactive/2026/UFO/uap-data.csv?release=9v4&v=2'
+		);
+	});
+
+	test('rejects a data-records-csv attribute pointing off war.gov', () => {
+		const html = `<div data-records-csv="https://war.dod.afpims.mil/Portals/1/SANDBOXES/BEvans/testing-doc.csv"></div>`;
+
+		expect(() => discoverWarGovCsvUrl(html)).toThrow(/active WAR.gov UFO CSV/i);
+	});
+
 	test('rejects sandbox CSV references from unrelated WAR.gov modules', () => {
 		const html = `
 			<script>
@@ -36,15 +56,13 @@ describe('WAR.gov UFO CSV validation', () => {
 	});
 
 	test('rejects a CSV missing a download-driving column, not just the basic ones', () => {
-		const withoutDownloadColumns = validHeader.replace('PDF | Image Link,', '').replace('DVIDS Video ID,', '');
-		expect(() => validateWarGovCsv(withoutDownloadColumns)).toThrow(
-			/missing required header/i
-		);
+		const withoutDownloadColumns = validHeader
+			.replace('PDF | Image Link,', '')
+			.replace('DVIDS Video ID,', '');
+		expect(() => validateWarGovCsv(withoutDownloadColumns)).toThrow(/missing required header/i);
 	});
 
 	test('rejects an HTML error page returned instead of CSV', () => {
-		expect(() => validateWarGovCsv('<!DOCTYPE html><html>...')).toThrow(
-			/missing required header/i
-		);
+		expect(() => validateWarGovCsv('<!DOCTYPE html><html>...')).toThrow(/missing required header/i);
 	});
 });

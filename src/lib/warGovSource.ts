@@ -19,6 +19,15 @@ function isActiveUfoCsv(value: string): boolean {
 }
 
 export function discoverWarGovCsvUrl(html: string): string {
+	// Current page markup (release 9+): the records CSV is configured on the app container,
+	// e.g. <div id="aaro" data-records-csv="/Portals/1/Interactive/2026/UFO/uap-data.csv?release=9v4">.
+	const recordsAttrPattern = /\bdata-records-csv\s*=\s*["']([^"']+)["']/gi;
+	for (const match of html.matchAll(recordsAttrPattern)) {
+		const candidate = match[1]?.replace(/&amp;/gi, '&');
+		if (candidate && isActiveUfoCsv(candidate)) return absolutizeWarGovUrl(candidate);
+	}
+
+	// Legacy page markup: the CSV was assigned in an inline script.
 	const scriptCsvPattern = /const\s+csvUrl\s*=\s*["']([^"']+\.csv(?:\?[^"']*)?)["']/gi;
 	for (const match of html.matchAll(scriptCsvPattern)) {
 		const candidate = match[1];
